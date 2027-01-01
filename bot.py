@@ -22,6 +22,11 @@ tasks = db
 for t in tasks.values():
     t.pop("buttons", None)
     t.pop("media", None)
+waiting = {}   # owner kya type karne wala hai
+albums = {}    # (chat, media_group_id) -> messages
+queue = asyncio.Queue()  # posts ka order same rehta hai
+router = Router()
+QUOTE = ["OFF", "ON", "Expandable"]
 CAPTIONABLE = {"photo", "video", "document", "audio", "voice", "animation"}
 ASK = {
     "new": "Bhejo:\nSOURCE TARGET1 TARGET2 TARGET3\nExample: -1001111111111 -1002222222222",
