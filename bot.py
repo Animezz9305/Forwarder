@@ -1,4 +1,4 @@
-import asyncio, html, json, logging, os, re, time
+import asyncio, copy, html, json, logging, os, re, time
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -11,21 +11,24 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton as Btn,
 TOKEN = os.environ["BOT_TOKEN"]
 OWNER = int(os.environ["OWNER_ID"])
 DB = Path(__file__).with_name("tasks.json")
-tasks = json.loads(DB.read_text("utf-8")) if DB.exists() else {}
-waiting = {}   # owner kya type karne wala hai
-albums = {}    # (chat, media_group_id) -> messages
-queue = asyncio.Queue()  # posts ka order same rehta hai
-router = Router()
-
-QUOTE = ["OFF", "ON", "Expandable"]
 TYPES = ["text", "photo", "video", "document", "other"]
+TYPES = ["text", "photo", "video", "document", "other"]
+db = json.loads(DB.read_text("utf-8")) if DB.exists() else {}
+if "default" in db:  # pichhle version ki tasks.json
+    d = db["default"]
+    db = {i: {**{k: v for k, v in t.items() if k != "s"}, **(t.get("s") or d)}
+          for i, t in db["tasks"].items()}
+tasks = db
+for t in tasks.values():
+    t.pop("buttons", None)
+    t.pop("media", None)
 CAPTIONABLE = {"photo", "video", "document", "audio", "voice", "animation"}
 ASK = {
     "new": "Bhejo:\nSOURCE TARGET1 TARGET2 TARGET3\nExample: -1001111111111 -1002222222222",
     "targets": "Naye target IDs bhejo (space se alag).",
-    "header": "Header bhejo (bold/link jaisa chaho). Hatane ke liye: off",
+    "header": "Header bhejo. Hatane ke liye: off",
     "footer": "Footer bhejo. Hatane ke liye: off",
-    "replace": "Format: purana:naya | old2:new2\nHatane ke liye: off\nSirf word hatana ho to: word:",
+    "replace": "Format: purana:naya | old2:new2\nHatane ke liye: off",
     "black": "Blacklist words | se alag karke bhejo. Hatane ke liye: off",
 }
 
@@ -88,7 +91,7 @@ async def send_one(bot, t, m, target):
         return
     extra = {}
     if changed(t) and ct in CAPTIONABLE:
-        extra = {"caption": transform(t, m.html_text), "parse_mode": "HTML"}
+        extra.update(caption=transform(t, m.html_text), parse_mode="HTML")
     await retry(bot.copy_message, target, m.chat.id, m.message_id, **extra)
 
 async def send_album(bot, t, msgs, target):
@@ -161,69 +164,80 @@ async def on_post(m: Message):
     else:
         queue.put_nowait((None, m))
 
-# ---------- menu ----------
-def b(text, data):
-    return Btn(text=text, callback_data=data)
+# ---------- control panel ----------
+CAPS = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ")
+
+def b(text, data, style="primary"):
+    return Btn(text=text.translate(CAPS), callback_data=data, style=style)
+
+def kb(*rows):
+    return Kb(inline_keyboard=list(rows))
+
+def on(v):
+    return "✅" if v else "❌"
 
 def home():
-    rows = [[b(f"{'✅' if t['active'] else '⏸'} {t['name'][:50]}", f"v:{i}")]
-            for i, t in tasks.items()]
-    return Kb(inline_keyboard=rows + [[b("➕ Create Task", "new")]])
+    head = f"👋 Welcome boss!\n📍 Total tasks: {len(tasks)}".translate(CAPS)
+    text = (f"⚙️ <b>Control Panel</b>\n<blockquote>{head}</blockquote>\n\n"
+            + "👇 Niche se option chuno".translate(CAPS))
+    rows = [[Btn(text=f"{'✅' if t['active'] else '⏸'} {t['name'][:50]}",
+                 callback_data=f"v::{i}", style="primary")] for i, t in tasks.items()]
+    rows = [[b("💎 Create Task", "e:new", "success")]] + rows
+    return text, kb(*rows, [b("✖️ Cancel", "close", "danger")])
 
 def panel(i):
     t = tasks[i]
-    on = lambda v: "✅" if v else "❌"
-    text = (f"📊 {t['name']}\nSource: {t['source']}\n"
-            f"Targets: {', '.join(map(str, t['targets']))}\n"
-            f"Status: {'Active' if t['active'] else 'Paused'}")
-    rows = [
-        [b(f"Bold {on(t['bold'])}", f"a:{i}:bold"), b(f"Quote: {QUOTE[t['quote']]}", f"a:{i}:quote")],
-        [b(f"Links hatao {on(t['nolinks'])}", f"a:{i}:nolinks"),
-         b(f"Caption hatao {on(t['nocaption'])}", f"a:{i}:nocaption")],
-        [b("📝 Header", f"e:{i}:header"), b("📝 Footer", f"e:{i}:footer")],
-        [b("🔁 Replace", f"e:{i}:replace"), b("🚫 Blacklist", f"e:{i}:black")],
-        [b(f"{x} {on(x in t['types'])}", f"f:{i}:{x}") for x in TYPES[:3]],
-        [b(f"{x} {on(x in t['types'])}", f"f:{i}:{x}") for x in TYPES[3:]],
-        [b("🎯 Targets badlo", f"e:{i}:targets")],
-        [b("▶️ Resume" if not t["active"] else "⏸ Pause", f"a:{i}:active"), b("🗑 Delete", f"d:{i}")],
-        [b("⬅️ Back", "home")],
-    ]
-    return text, Kb(inline_keyboard=rows)
+    info = (f"📥 Source: {t['source']}\n📤 Targets: {', '.join(map(str, t['targets']))}\n"
+            f"🚦 {'Active' if t['active'] else 'Paused'}")
+    text = f"📊 <b>{html.escape(t['name'])}</b>\n<blockquote>{info}</blockquote>"
+    return text, kb(
+        [b("🎯 Targets badlo", f"e:targets:{i}", "success")],
+        [b(f"Bold {on(t['bold'])}", f"a:bold:{i}"), b(f"Quote: {QUOTE[t['quote']]}", f"a:quote:{i}")],
+        [b(f"Links hatao {on(t['nolinks'])}", f"a:nolinks:{i}"),
+         b(f"Caption hatao {on(t['nocaption'])}", f"a:nocaption:{i}")],
+        [b("📝 Header", f"e:header:{i}"), b("📝 Footer", f"e:footer:{i}")],
+        [b("🔁 Replace", f"e:replace:{i}"), b("🚫 Blacklist", f"e:black:{i}")],
+        [b(f"{x} {on(x in t['types'])}", f"f:{x}:{i}") for x in TYPES[:3]],
+        [b(f"{x} {on(x in t['types'])}", f"f:{x}:{i}") for x in TYPES[3:]],
+        [b("⏸ Pause" if t["active"] else "▶️ Resume", f"a:active:{i}"), b("🗑 Delete", f"d::{i}", "danger")],
+        [b("⬅️ Back", "home", "danger")])
+
+async def show(msg, view, edit=True):
+    fn = msg.edit_text if edit else msg.answer
+    await fn(view[0], reply_markup=view[1], parse_mode="HTML")
 
 @router.message(Command("start", "cancel"), F.from_user.id == OWNER, F.chat.type == "private")
 async def start(m: Message):
     waiting.clear()
-    await m.answer("📋 Aapke Tasks", reply_markup=home())
+    await show(m, home(), False)
 
 @router.callback_query(F.from_user.id == OWNER)
 async def click(c: CallbackQuery):
     await c.answer()
-    cmd, *rest = c.data.split(":")
+    cmd, arg, i = (c.data.split(":") + ["", ""])[:3]
+    msg = c.message
     waiting.clear()
-    if cmd == "new":
-        waiting.update(what="new", id=None)
-        return await c.message.answer(ASK["new"] + "\n/cancel")
-    if cmd == "home" or rest[0] not in tasks:
-        return await c.message.edit_text("📋 Aapke Tasks", reply_markup=home())
-    i, t = rest[0], tasks[rest[0]]
-    if cmd == "e":
-        waiting.update(what=rest[1], id=i)
-        return await c.message.answer(ASK[rest[1]] + "\n/cancel")
+    if cmd == "close":
+        return await msg.delete()
+    if cmd == "e" and (arg == "new" or i in tasks):
+        waiting.update(what=arg, id=i)
+        return await msg.answer(ASK[arg], reply_markup=kb([b("✖️ Cancel", "close", "danger")]))
+    if i not in tasks:
+        return await show(msg, home())
+    t = tasks[i]
     if cmd == "d":
-        return await c.message.edit_text("Pakka delete karna hai?", reply_markup=Kb(
-            inline_keyboard=[[b("Haan, delete", f"x:{i}"), b("Nahi", f"v:{i}")]]))
+        return await show(msg, ("Pakka delete karna hai?",
+                                kb([b("Haan", f"x::{i}", "danger"), b("Nahi", f"v::{i}")])))
     if cmd == "x":
         del tasks[i]
         save()
-        return await c.message.edit_text("📋 Aapke Tasks", reply_markup=home())
+        return await show(msg, home())
     if cmd == "a":
-        k = rest[1]
-        t[k] = (t[k] + 1) % 3 if k == "quote" else not t[k]
+        t[arg] = (t[arg] + 1) % 3 if arg == "quote" else not t[arg]
     if cmd == "f":
-        t["types"] = list(set(t["types"]) ^ {rest[1]})
+        t["types"] = list(set(t["types"]) ^ {arg})
     save()
-    text, kb = panel(i)
-    await c.message.edit_text(text, reply_markup=kb)
+    await show(msg, panel(i))
 
 async def check(bot, ref):
     chat = await bot.get_chat(int(ref) if ref.lstrip("-").isdigit() else ref)
@@ -234,9 +248,10 @@ async def check(bot, ref):
 
 @router.message(F.text, F.from_user.id == OWNER, F.chat.type == "private")
 async def typed(m: Message, bot: Bot):
-    if not waiting:
+    what, i = waiting.get("what"), waiting.get("id")
+    if not what:
         return await m.answer("/start dabao")
-    what, i, val = waiting["what"], waiting["id"], m.text.strip()
+    val = m.text.strip()
     off = val.lower() == "off"
     try:
         if what == "new":
@@ -266,8 +281,7 @@ async def typed(m: Message, bot: Bot):
         return await m.answer(f"❌ {e}\nDobara bhejo ya /cancel", parse_mode=None)
     waiting.clear()
     save()
-    text, kb = panel(i)
-    await m.answer(text, reply_markup=kb)
+    await show(m, panel(i), False)
 
 async def main():
     logging.basicConfig(level=logging.INFO)
