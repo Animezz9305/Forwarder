@@ -480,6 +480,7 @@ def panel(i):
         [s("🚫 Blacklist", "black"), s("🔣 Symbols", "symbols")],
         [s("➕ Suffix", "suffix"), s("📏 Size Limit", "maxmb")],
         [s("📁 Extensions", "ext"), s("👤 Rep Username", "repuser")],
+        [b("➕ Add Target", f"at::{i}", "success")],
         [b("🤖 Link Bot", f"lb::{i}")],
         [b("⏱ Auto Post", f"dm::{i}", "success")],
         [b("🩺 Check Task", f"chk::{i}")],
@@ -577,6 +578,9 @@ async def click(c: CallbackQuery, bot: Bot):
         ask("lt", i)
         waiting["target"] = str(t["targets"][int(arg)])
         return await show(msg, (head("🤖 Link Bot") + ui("Is channel ke liye bot username bhejo. Default par wapas: off"), CANCEL))
+    if cmd == "at":
+        ask("addt", i)
+        return await show(msg, (head("➕ Add Target") + ui("Naye target channel ki ID bhejo. Ek se zyada ho to space dekar. Bot ko pehle us channel me admin banao."), CANCEL))
     if cmd == "dm":
         return await show(msg, drip_menu(i))
     if cmd == "ds":
@@ -691,6 +695,25 @@ async def typed(m: Message, bot: Bot):
                 own[waiting["target"]] = name
             else:
                 raise ValueError("Bot ka username bhejo, jaise @Diyaexclusivebot")
+        elif what == "addt":
+            t = tasks[i]
+            new = {}
+            for x in val.split():
+                try:
+                    chat = await check(bot, x)
+                    me = await bot.get_chat_member(chat.id, bot.id)
+                except Exception as e:
+                    raise ValueError(f"{x}: {explain(e)}")
+                if me.can_post_messages is False:
+                    raise ValueError(f"{chat.title} me 'Post Messages' permission ON karo")
+                if chat.id == t["source"] or chat.id in t["targets"]:
+                    raise ValueError(f"{chat.title} is task me pehle se hai")
+                new[chat.id] = chat.title
+            if len(t["targets"]) + len(new) > 10:
+                raise ValueError("Ek task me 10 target tak hi ho sakte hain")
+            t["tgt"] = (t.get("tgt") or [str(x) for x in t["targets"]]) + list(new.values())
+            t["targets"] = t["targets"] + list(new)
+            t["name"] += ", " + ", ".join(new.values())
         elif what == "linkbot":
             name = val.lstrip("@")
             if not re.fullmatch(r"\w{2,29}bot", name, re.I):
