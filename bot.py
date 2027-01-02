@@ -4,7 +4,7 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import Command
-from aiogram.types import (CallbackQuery, InlineKeyboardButton as Btn,
+from aiogram.types import (CallbackQuery, FSInputFile, InlineKeyboardButton as Btn,
     InlineKeyboardMarkup as Kb, InputMediaAudio, InputMediaDocument,
     InputMediaPhoto, InputMediaVideo, LinkPreviewOptions, Message)
 
@@ -20,22 +20,34 @@ if "default" in db:  # pichhle version ki tasks.json
           for i, t in db["tasks"].items()}
 tasks = db
 for t in tasks.values():
-    t.pop("buttons", None)
-    t.pop("media", None)
+    pass
+DEFAULT = dict(bold=False, quote=0, nolinks=False, nocaption=False, nouser=False,
+    noemoji=False, nodup=False, template="", header="", footer="", suffix="",
+    remove=[], replace=[], black=[], symbols="", repuser="", maxmb=0, ext=[],
+    types=TYPES, seen=[])
+for t in tasks.values():
+    for k, v in DEFAULT.items():
+        t.setdefault(k, list(v) if isinstance(v, list) else v)
+BANNER = Path(__file__).with_name("banner.jpg")
 waiting = {}   # owner kya type karne wala hai
 albums = {}    # (chat, media_group_id) -> messages
 queue = asyncio.Queue()  # posts ka order same rehta hai
 router = Router()
 QUOTE = ["OFF", "ON", "Expandable"]
 CAPTIONABLE = {"photo", "video", "document", "audio", "voice", "animation"}
-ASK = {
-    "new": "Bhejo:\nSOURCE TARGET1 TARGET2 TARGET3\nExample: -1001111111111 -1002222222222",
-    "targets": "Naye target IDs bhejo (space se alag).",
-    "header": "Header bhejo. Hatane ke liye: off",
-    "footer": "Footer bhejo. Hatane ke liye: off",
-    "replace": "Format: purana:naya | old2:new2\nHatane ke liye: off",
-    "black": "Blacklist words | se alag karke bhejo. Hatane ke liye: off",
+ASK = {  # key: (title, kya karta hai)
+    "template": ("📝 CAPTION", "Naya caption bhejo. {caption} = purana caption, {filename}, {size}\nExample: <b>{caption}</b>"),
+    "remove": ("✂️ REMOVE WORDS", "Ye words hata diye jayenge. Format: word1 | word2"),
+    "replace": ("🔁 REPLACE WORDS", "Format: Old:New | Old2:New2\nExample: day:night | You:Me"),
+    "black": ("🚫 BLACKLIST", "In words wali post forward nahi hogi. Format: word1 | word2"),
+    "symbols": ("🔣 SYMBOLS", "Jo symbols hatane hain wo bhejo. Example: #*~"),
+    "suffix": ("➕ SUFFIX", "Caption ke aakhir me judne wala text bhejo."),
+    "maxmb": ("📏 SIZE LIMIT", "Max file size MB me bhejo. Is se badi file skip hogi. 0 = no limit"),
+    "ext": ("📁 EXTENSIONS", "In extensions ki files skip hongi. Format: zip | exe | apk"),
+    "repuser": ("👤 REP USERNAME", "Har @username ki jagah lagane wala username bhejo. Example: @mychannel"),
 }
+NEW = ("📝 Send message in format:\n<code>[SOURCE ID] [TARGET ID]</code>\n(3 target tak: aage aur ID likho)\n\n"
+       "🎟 Example: <code>-10012345678 -1009876542</code>\n\n<blockquote>⏳ ᴛɪᴍᴇᴏᴜᴛ ɪɴ 2ᴍɪɴ</blockquote>")
 
 def save():
     tmp = DB.with_suffix(".tmp")
@@ -47,18 +59,42 @@ def kind(m):
     return t if t in TYPES else "other"
 
 # ---------- formatting ----------
-def transform(t, body, extras=True):
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
+
+def file_of(m):
+    return m.document or m.video or m.audio or m.animation or m.voice
+
+def transform(t, body, m=None, extras=True):
     if t["nocaption"]:
         body = ""
     if t["nolinks"]:
         body = re.sub(r"</?a\b[^>]*>", "", body)
+    if t["noemoji"]:
+        body = re.sub(r"</?tg-emoji[^>]*>", "", body)
     parts = re.split(r"(<[^>]+>)", body)
     for i in range(0, len(parts), 2):  # sirf text, tags nahi
+        s = html.unescape(parts[i])
         for old, new in t["replace"]:
-            parts[i] = parts[i].replace(html.escape(old, False), html.escape(new, False))
+            s = s.replace(old, new)
+        for w in t["remove"]:
+            s = s.replace(w, "")
         if t["nolinks"]:
-            parts[i] = re.sub(r"(https?://|www\.|t\.me/)\S+", "", parts[i])
+            s = re.sub(r"(https?://|www\.|t\.me/)\S+", "", s)
+        if t["repuser"]:
+            s = re.sub(r"@\w{4,}", lambda _: t["repuser"], s)
+        elif t["nouser"]:
+            s = re.sub(r"@\w{4,}", "", s)
+        if t["noemoji"]:
+            s = EMOJI.sub("", s)
+        s = s.translate(str.maketrans("", "", t["symbols"]))
+        parts[i] = html.escape(s, False)
     body = "".join(parts).strip()
+    if extras and t["template"]:
+        f = file_of(m) if m else None
+        size = f"{(f.file_size or 0) / 1048576:.1f} MB" if f else ""
+        name = html.escape(getattr(f, "file_name", None) or "")
+        body = (t["template"].replace("<spoiler>", "<tg-spoiler>").replace("</spoiler>", "</tg-spoiler>")
+                .replace("{filename}", name).replace("{size}", size).replace("{caption}", body))
     if body:
         if t["bold"]:
             body = f"<b>{body}</b>"
@@ -67,16 +103,90 @@ def transform(t, body, extras=True):
             tag = "blockquote expandable" if t["quote"] == 2 else "blockquote"
             body = f"<{tag}>{body}</blockquote>"
     if extras:
-        body = "\n\n".join(x for x in (t["header"], body, t["footer"]) if x)
+        body = "\n\n".join(x for x in (t["header"], body, t["footer"], html.escape(t["suffix"])) if x)
     return body
 
 def changed(t):
-    return any(t[k] for k in ("bold", "quote", "nolinks", "nocaption",
-                              "header", "footer", "replace"))
+    return any(t[k] for k in ("bold", "quote", "nolinks", "nocaption", "nouser", "noemoji",
+        "template", "header", "footer", "suffix", "remove", "replace", "symbols", "repuser"))
+
+def uid(m):
+    f = m.photo[-1] if m.photo else file_of(m) or m.sticker
+    return f.file_unique_id if f else str(m.text or m.message_id)
 
 def allowed(t, m):
     text = (m.text or m.caption or "").lower()
+    f = file_of(m)
+    if f and t["maxmb"] and (f.file_size or 0) > t["maxmb"] * 1048576:
+        return False
+    name = (getattr(f, "file_name", None) or "").lower()
+    if any(name.endswith("." + x) for x in t["ext"]):
+        return False
+    if t["nodup"] and uid(m) in t["seen"]:
+        return False
     return kind(m) in t["types"] and not any(w.lower() in text for w in t["black"])
+
+# ---------- font: small caps + bold ----------
+CAPS = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ")
+KEEP = re.compile(r"(<code>.*?</code>|<pre>.*?</pre>|<[^>]+>|&#?\w+;|\{\w+\}|@\w+|https?://\S+|/\w+)", re.S)
+
+def ui(text):  # bot ke apne messages, forward hone wali post nahi
+    parts = KEEP.split(text)
+    parts[::2] = [p.translate(CAPS) for p in parts[::2]]
+    return f"<b>{''.join(parts)}</b>"
+
+# ---------- dikkat batana ----------
+told = {}  # same dikkat baar baar na bheje
+
+def explain(e):
+    s = str(e).lower()
+    for keys, msg in (
+        (("chat not found", "not a member", "kicked", "member list is inaccessible"),
+         "Bot channel me nahi hai ya ID galat hai. Bot ko channel me admin banao."),
+        (("not enough rights", "need administrator", "admin_required", "have no rights"),
+         "Bot ke paas permission nahi. Admin banao aur 'Post Messages' ON karo."),
+        (("can't be copied", "protected", "forwards_restricted"),
+         "Is post/channel par copy karna band hai (Restrict saving content)."),
+        (("too long",), "Text/caption Telegram ki limit se lamba hai. Header, footer ya template chhota karo."),
+        (("parse entities",), "HTML tag galat hai. Caption, header aur footer ke tags check karo."),
+        (("message to copy not found",), "Source post delete ho chuki hai."),
+    ):
+        if any(k in s for k in keys):
+            return msg
+    return str(e)[:300]
+
+async def tell(bot, text):
+    if time.monotonic() - told.get(text, -9999) < 600:
+        return
+    told[text] = time.monotonic()
+    try:
+        await bot.send_message(OWNER, ui(html.escape(f"⚠️ {text}")), parse_mode="HTML")
+    except Exception:
+        logging.exception("owner ko message nahi gaya")
+
+async def problems(bot, t):
+    found = []
+    for role, chat_id in [("Source", t["source"])] + [("Target", x) for x in t["targets"]]:
+        try:
+            chat = await bot.get_chat(chat_id)
+            me = await bot.get_chat_member(chat_id, bot.id)
+            if me.status != "administrator":
+                found.append(f"{role} '{chat.title}': bot admin nahi hai")
+            elif role == "Target" and me.can_post_messages is False:
+                found.append(f"{role} '{chat.title}': 'Post Messages' permission OFF hai")
+        except Exception as e:
+            found.append(f"{role} {chat_id}: {explain(e)}")
+    return found
+
+@router.my_chat_member()
+async def rights_changed(event, bot: Bot):
+    for t in list(tasks.values()):
+        if event.chat.id in [t["source"], *t["targets"]]:
+            me = event.new_chat_member
+            if me.status != "administrator":
+                await tell(bot, f"'{event.chat.title}' me bot ab admin nahi hai. Task ruk sakta hai: {t['name']}")
+            elif event.chat.id in t["targets"] and me.can_post_messages is False:
+                await tell(bot, f"'{event.chat.title}' me 'Post Messages' permission OFF ho gayi.")
 
 # ---------- sending ----------
 async def retry(fn, *a, **kw):
@@ -89,14 +199,14 @@ async def retry(fn, *a, **kw):
 async def send_one(bot, t, m, target):
     ct = str(getattr(m.content_type, "value", m.content_type))
     if changed(t) and m.text:
-        out = transform(t, m.html_text)
+        out = transform(t, m.html_text, m)
         if out:
             lp = LinkPreviewOptions(is_disabled=True) if t["nolinks"] else m.link_preview_options
             await retry(bot.send_message, target, out, parse_mode="HTML", link_preview_options=lp)
         return
     extra = {}
     if changed(t) and ct in CAPTIONABLE:
-        extra.update(caption=transform(t, m.html_text), parse_mode="HTML")
+        extra.update(caption=transform(t, m.html_text, m), parse_mode="HTML")
     await retry(bot.copy_message, target, m.chat.id, m.message_id, **extra)
 
 async def send_album(bot, t, msgs, target):
@@ -107,7 +217,7 @@ async def send_album(bot, t, msgs, target):
     main = next((i for i, m in enumerate(msgs) if m.caption), 0)
     media = []
     for i, m in enumerate(msgs):
-        kw = {"caption": transform(t, m.html_text, i == main), "parse_mode": "HTML"}
+        kw = {"caption": transform(t, m.html_text, m, i == main or bool(m.caption)), "parse_mode": "HTML"}
         if m.photo:
             media.append(InputMediaPhoto(media=m.photo[-1].file_id,
                                          has_spoiler=m.has_media_spoiler, **kw))
@@ -146,13 +256,15 @@ async def worker(bot):
                             await send_one(bot, t, ok[0], target)
                     except Exception as e:
                         logging.exception("send failed")
-                        try:
-                            await bot.send_message(OWNER, f"Post nahi gaya → {target}\n{e}")
-                        except Exception:
-                            pass
+                        await tell(bot, f"Post nahi gayi\nTask: {t['name']}\nTarget: {target}\nWajah: {explain(e)}")
+                    else:
+                        if t["nodup"]:
+                            t["seen"] = (t["seen"] + [uid(m) for m in ok])[-500:]
+                            save()
                     await asyncio.sleep(1)
         except Exception:
             logging.exception("worker error")
+            await tell(bot, "Bot me error aaya, ek post chhoot gayi. Terminal ka log check karo.")
 
 @router.channel_post()
 async def on_post(m: Message):
@@ -169,80 +281,130 @@ async def on_post(m: Message):
     else:
         queue.put_nowait((None, m))
 
-# ---------- control panel ----------
-CAPS = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ")
-
-def b(text, data, style="primary"):
+# ---------- menu (video jaisa) ----------
+def b(text, data, style=None):
     return Btn(text=text.translate(CAPS), callback_data=data, style=style)
 
 def kb(*rows):
     return Kb(inline_keyboard=list(rows))
 
-def on(v):
-    return "✅" if v else "❌"
+def settings():
+    return "⚙️ Settings Menu", kb([b("📋 ʟɪᴠᴇ ꜰᴡᴅ ᴛᴀsᴋs", "tasks")], [b("✖️ ᴄʟᴏsᴇ", "close")])
 
-def home():
-    head = f"👋 Welcome boss!\n📍 Total tasks: {len(tasks)}".translate(CAPS)
-    text = (f"⚙️ <b>Control Panel</b>\n<blockquote>{head}</blockquote>\n\n"
-            + "👇 Niche se option chuno".translate(CAPS))
-    rows = [[Btn(text=f"{'✅' if t['active'] else '⏸'} {t['name'][:50]}",
-                 callback_data=f"v::{i}", style="primary")] for i, t in tasks.items()]
-    rows = [[b("💎 Create Task", "e:new", "success")]] + rows
-    return text, kb(*rows, [b("✖️ Cancel", "close", "danger")])
+def task_list():
+    rows = [[b(t["name"][:60], f"v::{i}")] for i, t in tasks.items()]
+    return "📋 Your Tasks", kb(*rows, [b("➕ ᴄʀᴇᴀᴛᴇ ᴛᴀsᴋ ➕", "new")], [b("🔙 ʙᴀᴄᴋ", "home")])
 
 def panel(i):
     t = tasks[i]
-    info = (f"📥 Source: {t['source']}\n📤 Targets: {', '.join(map(str, t['targets']))}\n"
-            f"🚦 {'Active' if t['active'] else 'Paused'}")
-    text = f"📊 <b>{html.escape(t['name'])}</b>\n<blockquote>{info}</blockquote>"
+    text = (f"📊 <b>Task Details:</b> {html.escape(t['name'][:150])}\n\n📥 <b>Source:</b> {t['source']}\n"
+            f"📤 <b>Target:</b> {', '.join(map(str, t['targets']))}\n"
+            f"🚦 <b>Status:</b> {'✅ Active' if t['active'] else '⏸ Paused'}")
+    s = lambda label, key: b(label, f"s:{key}:{i}")
     return text, kb(
-        [b("🎯 Targets badlo", f"e:targets:{i}", "success")],
-        [b(f"Bold {on(t['bold'])}", f"a:bold:{i}"), b(f"Quote: {QUOTE[t['quote']]}", f"a:quote:{i}")],
-        [b(f"Links hatao {on(t['nolinks'])}", f"a:nolinks:{i}"),
-         b(f"Caption hatao {on(t['nocaption'])}", f"a:nocaption:{i}")],
-        [b("📝 Header", f"e:header:{i}"), b("📝 Footer", f"e:footer:{i}")],
-        [b("🔁 Replace", f"e:replace:{i}"), b("🚫 Blacklist", f"e:black:{i}")],
-        [b(f"{x} {on(x in t['types'])}", f"f:{x}:{i}") for x in TYPES[:3]],
-        [b(f"{x} {on(x in t['types'])}", f"f:{x}:{i}") for x in TYPES[3:]],
-        [b("⏸ Pause" if t["active"] else "▶️ Resume", f"a:active:{i}"), b("🗑 Delete", f"d::{i}", "danger")],
-        [b("⬅️ Back", "home", "danger")])
+        [s("📝 Caption", "template"), b("🎨 HTML", f"html::{i}")],
+        [b("🔘 Toggles", f"tg::{i}"), b("🎛 Filters", f"fl::{i}")],
+        [s("✂️ Remove Words", "remove"), s("🔁 Replace Words", "replace")],
+        [s("🚫 Blacklist", "black"), s("🔣 Symbols", "symbols")],
+        [s("➕ Suffix", "suffix"), s("📏 Size Limit", "maxmb")],
+        [s("📁 Extensions", "ext"), s("👤 Rep Username", "repuser")],
+        [b("🩺 Check Task", f"chk::{i}")],
+        [b("⏸ ᴘᴀᴜsᴇ ᴛᴀsᴋ" if t["active"] else "▶️ ʀᴇsᴜᴍᴇ ᴛᴀsᴋ", f"a:active:{i}"), b("🗑 ᴅᴇʟᴇᴛᴇ ᴛᴀsᴋ", f"d::{i}")],
+        [b("ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", "tasks")])
+
+def toggles(i):
+    t = tasks[i]
+    items = [("👤 Remove Username", "nouser"), ("🔗 Remove Links", "nolinks"), ("😀 Remove Emoji", "noemoji"),
+             ("♻️ Skip Duplicate", "nodup"), ("🅱️ Bold", "bold"), ("🗑 Remove Caption", "nocaption")]
+    rows = [[b(n, f"a:{k}:{i}"), b("✅" if t[k] else "❌", f"a:{k}:{i}")] for n, k in items]
+    q = f"a:quote:{i}"
+    rows.append([b("❝ Quote", q), b(["❌", "✅", "✅ Expandable"][t["quote"]], q)])
+    return f"🔘 Toggles - {html.escape(t['name'][:150])}", kb(*rows, [b("🔙 ʙᴀᴄᴋ", f"v::{i}")])
+
+def filters_menu(i):
+    t = tasks[i]
+    rows = [[b(x.title(), f"f:{x}:{i}"), b("✅" if x in t["types"] else "❌", f"f:{x}:{i}")] for x in TYPES]
+    return "🎛 Filters (✅ = forward hoga)", kb(*rows, [b("🔙 ʙᴀᴄᴋ", f"v::{i}")])
+
+HTML_HELP = ("<b>🎨 HTML TAGS STYLING</b>\n\nCaption me ye tags use karo:\n<pre>" + html.escape(
+    "<b>Bold</b>\n<i>Italic</i>\n<u>Underline</u>\n<s>Strike</s>\n<code>Mono</code>\n"
+    "<blockquote>Quote</blockquote>\n<spoiler>Spoiler</spoiler>\n<a href='link'>Text</a>") + "</pre>")
 
 async def show(msg, view, edit=True):
+    text, markup = view
+    text = ui(text)
+    if BANNER.exists():
+        if edit and msg.photo:
+            return await msg.edit_caption(caption=text, reply_markup=markup, parse_mode="HTML")
+        return await msg.answer_photo(FSInputFile(BANNER), caption=text, reply_markup=markup, parse_mode="HTML")
     fn = msg.edit_text if edit else msg.answer
-    await fn(view[0], reply_markup=view[1], parse_mode="HTML")
+    await fn(text, reply_markup=markup, parse_mode="HTML")
+
+def ask(what, i):
+    waiting.update(what=what, id=i, until=time.monotonic() + 120)
+
+CANCEL = kb([b("❌ ᴄᴀɴᴄᴇʟ", "tasks", "danger")])
 
 @router.message(Command("start", "cancel"), F.from_user.id == OWNER, F.chat.type == "private")
 async def start(m: Message):
     waiting.clear()
-    await show(m, home(), False)
+    await show(m, settings(), False)
 
 @router.callback_query(F.from_user.id == OWNER)
-async def click(c: CallbackQuery):
+async def click(c: CallbackQuery, bot: Bot):
     await c.answer()
     cmd, arg, i = (c.data.split(":") + ["", ""])[:3]
     msg = c.message
     waiting.clear()
     if cmd == "close":
         return await msg.delete()
-    if cmd == "e" and (arg == "new" or i in tasks):
-        waiting.update(what=arg, id=i)
-        return await msg.answer(ASK[arg], reply_markup=kb([b("✖️ Cancel", "close", "danger")]))
+    if cmd == "home":
+        return await show(msg, settings())
+    if cmd == "new":
+        ask("new", None)
+        return await show(msg, (NEW, CANCEL))
     if i not in tasks:
-        return await show(msg, home())
+        return await show(msg, task_list())
     t = tasks[i]
+    if cmd == "chk":
+        found = await problems(bot, t)
+        text = "\n".join("❌ " + x for x in found) or "✅ Sab theek hai, bot sabhi channels me admin hai."
+        return await msg.answer(ui(html.escape(text)), parse_mode="HTML")
+    if cmd == "html":
+        return await show(msg, (HTML_HELP, kb([b("🔙 ʙᴀᴄᴋ", f"v::{i}")])))
+    if cmd == "tg":
+        return await show(msg, toggles(i))
+    if cmd == "fl":
+        return await show(msg, filters_menu(i))
+    if cmd == "s":
+        title, desc = ASK[arg]
+        now = t[arg]
+        if arg == "replace":
+            now = " | ".join(":".join(x) for x in now)
+        elif isinstance(now, list):
+            now = " | ".join(now)
+        text = f"<b>{title}</b>\n\n{html.escape(desc)}\n\n<b>Abhi:</b> {html.escape(str(now or '-')[:300])}"
+        return await show(msg, (text, kb([b("ᴀᴅᴅ ᴅᴀᴛᴀ", f"e:{arg}:{i}")], [b("🗑 ᴄʟᴇᴀʀ", f"c:{arg}:{i}")],
+                                         [b("🔙 ʙᴀᴄᴋ", f"v::{i}")])))
+    if cmd == "e":
+        ask(arg, i)
+        return await show(msg, (f"{html.escape(ASK[arg][1])}\n\n<blockquote>⏳ ᴛɪᴍᴇᴏᴜᴛ ɪɴ 2ᴍɪɴ</blockquote>", CANCEL))
     if cmd == "d":
         return await show(msg, ("Pakka delete karna hai?",
                                 kb([b("Haan", f"x::{i}", "danger"), b("Nahi", f"v::{i}")])))
     if cmd == "x":
         del tasks[i]
         save()
-        return await show(msg, home())
+        return await show(msg, task_list())
+    if cmd == "c":
+        t[arg] = type(DEFAULT[arg])()
     if cmd == "a":
         t[arg] = (t[arg] + 1) % 3 if arg == "quote" else not t[arg]
     if cmd == "f":
         t["types"] = list(set(t["types"]) ^ {arg})
     save()
-    await show(msg, panel(i))
+    view = filters_menu if cmd == "f" else toggles if cmd == "a" and arg != "active" else panel
+    await show(msg, view(i))
 
 async def check(bot, ref):
     chat = await bot.get_chat(int(ref) if ref.lstrip("-").isdigit() else ref)
@@ -251,39 +413,53 @@ async def check(bot, ref):
         raise ValueError(f"{chat.title} me bot admin nahi hai")
     return chat
 
+@router.message(Command("start"), F.chat.type == "private", F.from_user.id != OWNER)
+async def stranger(m: Message):
+    await m.answer(ui(f"Ye private bot hai. Aapki ID: <code>{m.from_user.id}</code>\nAgar bot aapka hai to OWNER_ID me yahi ID daalo."), parse_mode="HTML")
+
 @router.message(F.text, F.from_user.id == OWNER, F.chat.type == "private")
 async def typed(m: Message, bot: Bot):
-    what, i = waiting.get("what"), waiting.get("id")
-    if not what:
-        return await m.answer("/start dabao")
-    val = m.text.strip()
-    off = val.lower() == "off"
+    if not waiting or time.monotonic() > waiting["until"]:
+        waiting.clear()
+        return await m.answer(ui("⏳ Time khatam ya kuch pucha nahi gaya. /start dabao"), parse_mode="HTML")
+    what, i, val = waiting["what"], waiting["id"], m.text.strip()
+    words = [w.strip() for w in val.split("|") if w.strip()]
     try:
         if what == "new":
-            chats = [await check(bot, x) for x in val.split()]
-            if len(chats) < 2 or chats[0].id in [x.id for x in chats[1:]]:
-                raise ValueError("1 source aur kam se kam 1 alag target chahiye")
+            chats = []
+            for x in val.split():
+                try:
+                    chats.append(await check(bot, x))
+                except Exception as e:
+                    raise ValueError(f"{x}: {explain(e)}")
+            ids = [x.id for x in chats[1:]]
+            for chat in chats[1:]:
+                me = await bot.get_chat_member(chat.id, bot.id)
+                if me.can_post_messages is False:
+                    raise ValueError(f"{chat.title} me 'Post Messages' permission ON karo")
+            if not ids or len(ids) > 3 or chats[0].id in ids:
+                raise ValueError("1 source aur 1 se 3 alag target chahiye")
+            if any(t["source"] == chats[0].id and set(t["targets"]) & set(ids) for t in tasks.values()):
+                raise ValueError("Duplicate Task! Ye source → target pehle se hai")
             i = str(time.time_ns())
-            tasks[i] = dict(
-                name=f"{chats[0].title} → {', '.join(x.title for x in chats[1:])}",
-                source=chats[0].id, targets=[x.id for x in chats[1:]], active=True,
-                bold=False, quote=0, nolinks=False, nocaption=False,
-                header="", footer="", replace=[], black=[], types=TYPES[:])
-        elif what == "targets":
-            ids = [(await check(bot, x)).id for x in val.split()]
-            if tasks[i]["source"] in ids:
-                raise ValueError("Source ko target nahi bana sakte")
-            tasks[i]["targets"] = ids
-        elif what in ("header", "footer"):
-            tasks[i][what] = "" if off else m.html_text
+            tasks[i] = {k: list(v) if isinstance(v, list) else v for k, v in DEFAULT.items()}
+            tasks[i].update(name=f"{chats[0].title} ➜ {', '.join(x.title for x in chats[1:])}",
+                            source=chats[0].id, targets=ids, active=True)
+        elif what == "template":
+            tasks[i][what] = m.text  # tags jaise likhe waise
         elif what == "replace":
-            tasks[i][what] = [] if off else [
-                [p.strip() for p in r.split(":", 1)] for r in val.split("|")
-                if ":" in r and r.split(":", 1)[0].strip()]
-        elif what == "black":
-            tasks[i][what] = [] if off else [w.strip() for w in val.split("|") if w.strip()]
+            tasks[i][what] = [[p.strip() for p in w.split(":", 1)] for w in words
+                              if ":" in w and w.split(":", 1)[0].strip()]
+        elif what in ("remove", "black"):
+            tasks[i][what] = words
+        elif what == "ext":
+            tasks[i][what] = [w.lower().lstrip(".") for w in words]
+        elif what == "maxmb":
+            tasks[i][what] = max(0, int(val))
+        else:
+            tasks[i][what] = val
     except Exception as e:
-        return await m.answer(f"❌ {e}\nDobara bhejo ya /cancel", parse_mode=None)
+        return await m.answer(ui(html.escape(f"❌ {e}\nDobara bhejo")), reply_markup=CANCEL, parse_mode="HTML")
     waiting.clear()
     save()
     await show(m, panel(i), False)
@@ -294,6 +470,13 @@ async def main():
     dp = Dispatcher()
     dp.include_router(router)
     job = asyncio.create_task(worker(bot))
+    try:
+        await bot.send_message(OWNER, f"<blockquote>{ui('🤖 Bot Restarted ♻️')}</blockquote>", parse_mode="HTML")
+    except Exception:
+        logging.exception("restart message nahi gaya")
+    for t in list(tasks.values()):  # start hote hi sab check
+        for x in await problems(bot, t):
+            await tell(bot, f"{t['name']}\n{x}")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
