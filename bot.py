@@ -1,4 +1,4 @@
-import asyncio, copy, html, json, logging, os, re, time
+import asyncio, copy, html, json, logging, os, re, time, unicodedata
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -289,8 +289,16 @@ async def on_post(m: Message):
         queue.put_nowait((None, m))
 
 # ---------- menu (video jaisa) ----------
+MONO = str.maketrans({chr(65 + i): chr(0x1D670 + i) for i in range(26)})
+
+def font(text):  # sabhi buttons ka ek jaisa font
+    text = unicodedata.normalize("NFKC", text)
+    if "BACK" in text or "CANCEL" in text:
+        return text.translate(MONO)
+    return text.lower().translate(CAPS)
+
 def b(text, data, style=None):
-    return Btn(text=text, callback_data=data, style=style)
+    return Btn(text=font(text), callback_data=data, style=style)
 
 def kb(*rows):
     return Kb(inline_keyboard=list(rows))
@@ -299,7 +307,7 @@ def settings():
     return head("⚙️ Settings Menu") + ui("Niche se option chuno"), kb([b("📋 ʟɪᴠᴇ ꜰᴡᴅ ᴛᴀsᴋs", "tasks")], [b("✖️ ᴄʟᴏsᴇ", "close")])
 
 def task_list():
-    rows = [[b(t["name"][:60], f"v::{i}")] for i, t in tasks.items()]
+    rows = [[Btn(text=t["name"][:60], callback_data=f"v::{i}")] for i, t in tasks.items()]
     return head("📋 Your Tasks") + ui("Task chuno ya naya banao"), kb(*rows, [b("➕ ᴄʀᴇᴀᴛᴇ ᴛᴀsᴋ ➕", "new")], [b("🔙 𝐁𝐀𝐂𝐊", "home")])
 
 def panel(i):
