@@ -23,7 +23,7 @@ for t in tasks.values():
     pass
 DEFAULT = dict(bold=False, quote=0, nolinks=False, nocaption=False, nouser=False,
     noemoji=False, nodup=False, template="", header="", footer="", suffix="",
-    remove=[], replace=[], black=[], symbols="", repuser="", maxmb=0, ext=[],
+    linkbot="", remove=[], replace=[], black=[], symbols="", repuser="", maxmb=0, ext=[],
     types=TYPES, seen=[])
 for t in tasks.values():
     for k, v in DEFAULT.items():
@@ -44,6 +44,7 @@ ASK = {  # key: (title, kya karta hai)
     "suffix": ("➕ SUFFIX", "Caption ke aakhir me judne wala text bhejo."),
     "maxmb": ("📏 SIZE LIMIT", "Max file size MB me bhejo. Is se badi file skip hogi. 0 = no limit"),
     "ext": ("📁 EXTENSIONS", "In extensions ki files skip hongi. Format: zip | exe | apk"),
+    "linkbot": ("🤖 LINK BOT", "t.me/XYZbot?start=... wale links me is bot ka username lagega. Example: @Diyaexclusivebot"),
     "repuser": ("👤 REP USERNAME", "Har @username ki jagah lagane wala username bhejo. Example: @mychannel"),
 }
 def save():
@@ -60,6 +61,32 @@ EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
 
 def file_of(m):
     return m.document or m.video or m.audio or m.animation or m.voice
+
+LINK = re.compile(r"((?:t|telegram)\.me/)\w+(?=\?start=)", re.I)
+
+def relink(t, s):  # sirf bot username badle, start code wahi rahe
+    return LINK.sub(lambda x: x[1] + t["linkbot"], s) if t["linkbot"] else s
+
+def for_target(t, target):  # is channel ka apna link bot ho to wahi
+    own = (t.get("linkbots") or {}).get(str(target))
+    return {**t, "linkbot": own} if own else t
+
+def link_menu(i):
+    t = tasks[i]
+    own = t.get("linkbots") or {}
+    names = t.get("tgt") or [str(x) for x in t["targets"]]
+    rows = [[b(f"🌐 Sab Channel: {t['linkbot'] or 'off'}", f"s:linkbot:{i}")]]
+    for n, (name, x) in enumerate(zip(names, t["targets"])):
+        label = f"📤 {name[:25]}: {own.get(str(x)) or 'default'}"
+        rows.append([Btn(text=label, callback_data=f"lt:{n}:{i}")])  # naam jaisa hai waisa
+    return (head("🤖 Link Bot") + ui("Har channel ka alag bot username laga sakte ho. Jisme alag set nahi, usme Sab Channel wala lagega."),
+            kb(*rows, [b("🔙 𝐁𝐀𝐂𝐊", f"v::{i}")]))
+
+def buttons(t, m):  # post ke URL buttons bhi saath jayein
+    kbd = getattr(m.reply_markup, "inline_keyboard", None) or []
+    rows = [[Btn(text=x.text, url=relink(t, x.url)) for x in row if x.url] for row in kbd]
+    rows = [r for r in rows if r]
+    return Kb(inline_keyboard=rows) if rows else None
 
 def transform(t, body, m=None, extras=True):
     if t["nocaption"]:
@@ -101,11 +128,11 @@ def transform(t, body, m=None, extras=True):
             body = f"<{tag}>{body}</blockquote>"
     if extras:
         body = "\n\n".join(x for x in (t["header"], body, t["footer"], html.escape(t["suffix"])) if x)
-    return body
+    return relink(t, body)
 
 def changed(t):
     return any(t[k] for k in ("bold", "quote", "nolinks", "nocaption", "nouser", "noemoji",
-        "template", "header", "footer", "suffix", "remove", "replace", "symbols", "repuser"))
+        "template", "header", "footer", "suffix", "remove", "replace", "symbols", "repuser", "linkbot"))
 
 def uid(m):
     f = m.photo[-1] if m.photo else file_of(m) or m.sticker
@@ -139,7 +166,7 @@ def head(title):
     return f"<blockquote><b>{sc(title)}</b></blockquote>\n\n"
 
 NEW = (head("➕ Create Task") + ui("📝 Send message in format:") + "\n<code>[SOURCE ID] [TARGET ID]</code>\n"
-       + ui("3 target tak: aage aur ID likho") + "\n\n" + ui("🎟 Example:")
+       + ui("10 target tak: aage aur ID likho") + "\n\n" + ui("🎟 Example:")
        + " <code>-10012345678 -1009876542</code>\n\n<blockquote>⏳ ᴛɪᴍᴇᴏᴜᴛ ɪɴ 2ᴍɪɴ</blockquote>")
 
 # ---------- dikkat batana ----------
@@ -209,9 +236,9 @@ async def send_one(bot, t, m, target):
         out = transform(t, m.html_text, m)
         if out:
             lp = LinkPreviewOptions(is_disabled=True) if t["nolinks"] else m.link_preview_options
-            await retry(bot.send_message, target, out, parse_mode="HTML", link_preview_options=lp)
+            await retry(bot.send_message, target, out, parse_mode="HTML", link_preview_options=lp, reply_markup=buttons(t, m))
         return
-    extra = {}
+    extra = {"reply_markup": buttons(t, m)}
     if changed(t) and ct in CAPTIONABLE:
         extra.update(caption=transform(t, m.html_text, m), parse_mode="HTML")
     await retry(bot.copy_message, target, m.chat.id, m.message_id, **extra)
@@ -248,7 +275,7 @@ async def worker(bot):
             else:
                 msgs = [item]
             for t in list(tasks.values()):
-                if t["source"] != msgs[0].chat.id or not t["active"]:
+                if t["source"] != msgs[0].chat.id or not t["active"] or (t.get("drip") or {}).get("on"):
                     continue
                 ok = [m for m in msgs if allowed(t, m)]
                 # blacklist word mila to poora album skip
@@ -256,11 +283,12 @@ async def worker(bot):
                                  for m in msgs for w in t["black"]):
                     continue
                 for target in t["targets"]:
+                    s = for_target(t, target)
                     try:
                         if len(ok) > 1:
-                            await send_album(bot, t, ok, target)
+                            await send_album(bot, s, ok, target)
                         else:
-                            await send_one(bot, t, ok[0], target)
+                            await send_one(bot, s, ok[0], target)
                     except Exception as e:
                         logging.exception("send failed")
                         await tell(bot, f"Post nahi gayi\nTask: {t['name']}\nTarget: {target}\nWajah: {explain(e)}")
@@ -273,9 +301,134 @@ async def worker(bot):
             logging.exception("worker error")
             await tell(bot, "Bot me error aaya, ek post chhoot gayi. Terminal ka log check karo.")
 
+# ---------- auto post (timer) ----------
+def drip_of(t):
+    if not t.get("drip"):
+        t["drip"] = {"on": False, "every": 3600, "cursor": 0, "next": 0}
+    return t["drip"]
+
+WORD = "Here is your link"
+
+def plain(s):  # 𝐇𝐞𝐫𝐞 aur Here ko same mane
+    return " ".join(unicodedata.normalize("NFKC", s or "").lower().split())
+
+def span(sec):
+    return f"{sec // 3600}h {sec % 3600 // 60}m" if sec >= 3600 else f"{sec // 60}m"
+
+async def peek(bot, source, mid):  # post padhne ke liye owner chat me forward
+    try:
+        return await retry(bot.forward_message, OWNER, source, mid, disable_notification=True)
+    except Exception as e:
+        s = str(e).lower()
+        if any(x in s for x in ("to forward not found", "can't be forwarded", "message_id_invalid")):
+            return None  # delete hui ya service post
+        raise
+
+async def drip_once(bot, t):
+    d, source, last = drip_of(t), t["source"], t.get("last", 0)
+    if (await bot.get_chat(source)).has_protected_content:
+        raise ValueError("Source channel me 'Restrict saving content' ON hai")
+    mid, misses = d["cursor"], 0
+    while misses < 30 or mid < last:
+        mid += 1
+        m = await peek(bot, source, mid)
+        if m is None:
+            misses += 1
+            continue
+        msgs = [m]
+        try:
+            while m.media_group_id and len(msgs) < 10:
+                n = await peek(bot, source, mid + 1)
+                if n is None:
+                    break
+                if n.media_group_id != m.media_group_id:
+                    await bot.delete_message(OWNER, n.message_id)
+                    break
+                msgs.append(n)
+                mid += 1
+            word = plain(d.get("word", WORD))
+            found = not word or any(word in plain(x.text or x.caption) for x in msgs)
+            ok = [x for x in msgs if allowed(t, x)] if found else []
+            if not ok:  # filter wali post chhod kar agli dekho
+                d["cursor"], misses = mid, 0
+                continue
+            sent = 0
+            for target in t["targets"]:
+                s = for_target(t, target)
+                try:
+                    if len(ok) > 1:
+                        await send_album(bot, s, ok, target)
+                    else:
+                        await send_one(bot, s, ok[0], target)
+                    sent += 1
+                except Exception as e:
+                    await tell(bot, f"Auto post nahi gayi\nTask: {t['name']}\nTarget: {target}\nWajah: {explain(e)}")
+            if sent:
+                d["cursor"] = mid
+                t["seen"] = (t["seen"] + [uid(x) for x in ok])[-500:]
+            return
+        finally:
+            for x in msgs:
+                try:
+                    await bot.delete_message(OWNER, x.message_id)
+                except Exception:
+                    pass
+    d["cursor"] = max(d["cursor"], min(mid, last))
+
+async def dripper(bot):
+    while True:
+        for t in list(tasks.values()):
+            d = t.get("drip")
+            if not (d and d["on"] and t["active"] and time.time() >= d["next"]):
+                continue
+            d["next"] = time.time() + d["every"]
+            try:
+                await drip_once(bot, t)
+            except Exception as e:
+                logging.exception("auto post failed")
+                await tell(bot, f"Auto post ruk rahi hai\nTask: {t['name']}\nWajah: {explain(e)}")
+            save()
+        await asyncio.sleep(10)
+
+def drip_menu(i):
+    d = drip_of(tasks[i])
+    text = (head("⏱ Auto Post") + ui("Source channel ki post mujhe forward karo, uske neeche wali posts ek-ek karke jayengi.")
+            + f"\n\n{ui('Status:')} {'✅ ON' if d['on'] else '❌ OFF'}\n{ui('Time:')} {span(d['every'])}\n"
+            + f"{ui('Detect word:')} <code>{html.escape(d.get('word', WORD) or 'OFF (sab post)')}</code>\n"
+            + f"{ui('Aakhri bheji post ID:')} <code>{d['cursor'] or '-'}</code>")
+    return text, kb(
+        [b("📌 Set Start Post", f"ds::{i}")],
+        [b("🔎 Detect Word", f"dw::{i}")],
+        [b("⏰ Set Time", f"dt::{i}"), b("⏹ Stop" if d["on"] else "▶️ Start", f"da::{i}")],
+        [b("🔙 𝐁𝐀𝐂𝐊", f"v::{i}")])
+
+@router.message(F.forward_origin, F.from_user.id == OWNER, F.chat.type == "private")
+async def forwarded(m: Message):
+    o = m.forward_origin
+    chat = getattr(o, "chat", None)
+    found = [i for i, t in tasks.items() if chat and t["source"] == chat.id]
+    if waiting.get("what") == "drip":
+        found = [i for i in found if i == waiting["id"]]
+    if not found:
+        return await m.answer(ui("❌ Ye post kisi task ke source channel ki nahi hai."), parse_mode="HTML")
+    waiting.clear()
+    for i in found:
+        d = drip_of(tasks[i])
+        album = m.media_group_id and d.get("album") == m.media_group_id
+        d["cursor"] = max(d["cursor"], o.message_id) if album else o.message_id
+        d.update(on=True, next=time.time() + 5, album=m.media_group_id)
+    save()
+    if not album:
+        await show(m, drip_menu(found[0]), False)
+
 @router.channel_post()
 async def on_post(m: Message):
-    if not any(t["source"] == m.chat.id and t["active"] for t in tasks.values()):
+    mine = [t for t in tasks.values() if t["source"] == m.chat.id]
+    for t in mine:
+        t["last"] = max(t.get("last", 0), m.message_id)
+    if mine:
+        save()
+    if not any(t["active"] and not (t.get("drip") or {}).get("on") for t in mine):
         return
     if m.media_group_id:
         key = (m.chat.id, m.media_group_id)
@@ -327,6 +480,8 @@ def panel(i):
         [s("🚫 Blacklist", "black"), s("🔣 Symbols", "symbols")],
         [s("➕ Suffix", "suffix"), s("📏 Size Limit", "maxmb")],
         [s("📁 Extensions", "ext"), s("👤 Rep Username", "repuser")],
+        [b("🤖 Link Bot", f"lb::{i}")],
+        [b("⏱ Auto Post", f"dm::{i}", "success")],
         [b("🩺 Check Task", f"chk::{i}")],
         [b("⏸ ᴘᴀᴜsᴇ ᴛᴀsᴋ" if t["active"] else "▶️ ʀᴇsᴜᴍᴇ ᴛᴀsᴋ", f"a:active:{i}"), b("🗑 ᴅᴇʟᴇᴛᴇ ᴛᴀsᴋ", f"d::{i}")],
         [b("🔙 𝐁𝐀𝐂𝐊 𝐓𝐎 𝐌𝐄𝐍𝐔", "tasks")])
@@ -416,6 +571,30 @@ async def click(c: CallbackQuery, bot: Bot):
     if i not in tasks:
         return await show(msg, task_list())
     t = tasks[i]
+    if cmd == "lb":
+        return await show(msg, link_menu(i))
+    if cmd == "lt":
+        ask("lt", i)
+        waiting["target"] = str(t["targets"][int(arg)])
+        return await show(msg, (head("🤖 Link Bot") + ui("Is channel ke liye bot username bhejo. Default par wapas: off"), CANCEL))
+    if cmd == "dm":
+        return await show(msg, drip_menu(i))
+    if cmd == "ds":
+        ask("drip", i)
+        return await show(msg, (head("📌 Start Post") + ui("Source channel ki wo post forward karo jiske neeche se bhejna hai."), CANCEL))
+    if cmd == "dt":
+        ask("every", i)
+        return await show(msg, (head("⏰ Set Time") + ui("Kitne time me ek post? Bhejo: 30m, 1h, 6h, 1d"), CANCEL))
+    if cmd == "dw":
+        ask("word", i)
+        return await show(msg, (head("🔎 Detect Word") + ui("Jis post me ye likha hoga wahi jayegi. Word bhejo, ya sab post ke liye: off"), CANCEL))
+    if cmd == "da":
+        d = drip_of(t)
+        if not d["on"] and not d["cursor"]:
+            return await msg.answer(ui("❌ Pehle Set Start Post karo."), parse_mode="HTML")
+        d.update(on=not d["on"], next=0)
+        save()
+        return await show(msg, drip_menu(i))
     if cmd == "chk":
         found = await problems(bot, t)
         text = "\n".join("❌ " + x for x in found) or "✅ Sab theek hai, bot sabhi channels me admin hai."
@@ -485,8 +664,8 @@ async def typed(m: Message, bot: Bot):
                 me = await bot.get_chat_member(chat.id, bot.id)
                 if me.can_post_messages is False:
                     raise ValueError(f"{chat.title} me 'Post Messages' permission ON karo")
-            if not ids or len(ids) > 3 or chats[0].id in ids:
-                raise ValueError("1 source aur 1 se 3 alag target chahiye")
+            if not ids or len(ids) > 10 or chats[0].id in ids:
+                raise ValueError("1 source aur 1 se 10 alag target chahiye")
             if any(t["source"] == chats[0].id and set(t["targets"]) & set(ids) for t in tasks.values()):
                 raise ValueError("Duplicate Task! Ye source → target pehle se hai")
             i = str(time.time_ns())
@@ -494,6 +673,29 @@ async def typed(m: Message, bot: Bot):
             tasks[i].update(name=f"{chats[0].title} ➜ {', '.join(x.title for x in chats[1:])}",
                             source=chats[0].id, targets=ids, active=True,
                             src=chats[0].title, tgt=[x.title for x in chats[1:]])
+        elif what == "every":
+            x = re.fullmatch(r"(\d+)\s*([mhd])", val.lower())
+            if not x or not int(x[1]):
+                raise ValueError("Aise bhejo: 30m, 1h ya 1d")
+            drip_of(tasks[i]).update(every=int(x[1]) * {"m": 60, "h": 3600, "d": 86400}[x[2]], next=0)
+        elif what == "word":
+            drip_of(tasks[i])["word"] = "" if val.lower() == "off" else val
+        elif what == "drip":
+            raise ValueError("Text nahi, source channel ki post forward karo")
+        elif what == "lt":
+            name = val.lstrip("@")
+            own = tasks[i].setdefault("linkbots", {})
+            if val.lower() == "off":
+                own.pop(waiting["target"], None)
+            elif re.fullmatch(r"\w{2,29}bot", name, re.I):
+                own[waiting["target"]] = name
+            else:
+                raise ValueError("Bot ka username bhejo, jaise @Diyaexclusivebot")
+        elif what == "linkbot":
+            name = val.lstrip("@")
+            if not re.fullmatch(r"\w{2,29}bot", name, re.I):
+                raise ValueError("Bot ka username bhejo, jaise @Diyaexclusivebot")
+            tasks[i][what] = name
         elif what == "template":
             tasks[i][what] = m.text  # tags jaise likhe waise
         elif what == "replace":
@@ -511,7 +713,7 @@ async def typed(m: Message, bot: Bot):
         return await m.answer(ui(html.escape(f"❌ {e}\nDobara bhejo")), reply_markup=CANCEL, parse_mode="HTML")
     waiting.clear()
     save()
-    await show(m, panel(i), False)
+    await show(m, drip_menu(i) if what in ("every", "word") else link_menu(i) if what == "lt" else panel(i), False)
 
 async def main():
     logging.basicConfig(level=logging.INFO)
@@ -519,6 +721,7 @@ async def main():
     dp = Dispatcher()
     dp.include_router(router)
     job = asyncio.create_task(worker(bot))
+    timer = asyncio.create_task(dripper(bot))
     try:
         await bot.send_message(OWNER, f"<blockquote>{ui('🤖 Bot Restarted ♻️')}</blockquote>", parse_mode="HTML")
     except Exception:
