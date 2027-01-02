@@ -480,7 +480,7 @@ def panel(i):
         [s("🚫 Blacklist", "black"), s("🔣 Symbols", "symbols")],
         [s("➕ Suffix", "suffix"), s("📏 Size Limit", "maxmb")],
         [s("📁 Extensions", "ext"), s("👤 Rep Username", "repuser")],
-        [b("➕ Add Target", f"at::{i}", "success")],
+        [b("➕ Add Target", f"at::{i}", "success"), b("➖ Delete Target", f"rt::{i}", "danger")],
         [b("🤖 Link Bot", f"lb::{i}")],
         [b("⏱ Auto Post", f"dm::{i}", "success")],
         [b("🩺 Check Task", f"chk::{i}")],
@@ -581,6 +581,27 @@ async def click(c: CallbackQuery, bot: Bot):
     if cmd == "at":
         ask("addt", i)
         return await show(msg, (head("➕ Add Target") + ui("Naye target channel ki ID bhejo. Ek se zyada ho to space dekar. Bot ko pehle us channel me admin banao."), CANCEL))
+    if cmd in ("rt", "rc", "ry"):
+        names = t.get("tgt") or [str(x) for x in t["targets"]]
+        if cmd == "rt":
+            rows = [[Btn(text=f"🗑 {n[:40]}", callback_data=f"rc:{x}:{i}")] for n, x in zip(names, t["targets"])]
+            return await show(msg, (head("➖ Delete Target") + ui("Jis channel ko hatana hai use dabao."),
+                                    kb(*rows, [b("🔙 𝐁𝐀𝐂𝐊", f"v::{i}")])))
+        target = int(arg)
+        if target not in t["targets"]:
+            return await show(msg, panel(i))
+        if len(t["targets"]) == 1:
+            return await msg.answer(ui("❌ Aakhri target hai. Poora task hatana ho to Delete Task dabao."), parse_mode="HTML")
+        n = t["targets"].index(target)
+        if cmd == "rc":
+            return await show(msg, (head("➖ Delete Target") + ui(html.escape(f"{names[n]} ko hata du?")),
+                                    kb([b("Haan", f"ry:{target}:{i}", "danger"), b("Nahi", f"rt::{i}")])))
+        t["targets"] = [x for x in t["targets"] if x != target]
+        t["tgt"] = names[:n] + names[n + 1:]
+        (t.get("linkbots") or {}).pop(str(target), None)
+        t["name"] = f"{t['name'].split(' ➜ ')[0]} ➜ {', '.join(t['tgt'])}"
+        save()
+        return await show(msg, panel(i))
     if cmd == "dm":
         return await show(msg, drip_menu(i))
     if cmd == "ds":
