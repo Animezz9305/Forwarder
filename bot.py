@@ -46,9 +46,6 @@ ASK = {  # key: (title, kya karta hai)
     "ext": ("📁 EXTENSIONS", "In extensions ki files skip hongi. Format: zip | exe | apk"),
     "repuser": ("👤 REP USERNAME", "Har @username ki jagah lagane wala username bhejo. Example: @mychannel"),
 }
-NEW = ("📝 Send message in format:\n<code>[SOURCE ID] [TARGET ID]</code>\n(3 target tak: aage aur ID likho)\n\n"
-       "🎟 Example: <code>-10012345678 -1009876542</code>\n\n<blockquote>⏳ ᴛɪᴍᴇᴏᴜᴛ ɪɴ 2ᴍɪɴ</blockquote>")
-
 def save():
     tmp = DB.with_suffix(".tmp")
     tmp.write_text(json.dumps(tasks, ensure_ascii=False, indent=2), "utf-8")
@@ -130,10 +127,20 @@ def allowed(t, m):
 CAPS = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ")
 KEEP = re.compile(r"(<code>.*?</code>|<pre>.*?</pre>|<[^>]+>|&#?\w+;|\{\w+\}|@\w+|https?://\S+|/\w+)", re.S)
 
-def ui(text):  # bot ke apne messages, forward hone wali post nahi
+def sc(text):  # small caps, tags/ID/variables ko chhod kar
     parts = KEEP.split(text)
     parts[::2] = [p.translate(CAPS) for p in parts[::2]]
-    return f"<b>{''.join(parts)}</b>"
+    return "".join(parts)
+
+def ui(text):
+    return f"<b>{sc(text)}</b>"
+
+def head(title):
+    return f"<blockquote><b>{sc(title)}</b></blockquote>\n\n"
+
+NEW = (head("➕ Create Task") + ui("📝 Send message in format:") + "\n<code>[SOURCE ID] [TARGET ID]</code>\n"
+       + ui("3 target tak: aage aur ID likho") + "\n\n" + ui("🎟 Example:")
+       + " <code>-10012345678 -1009876542</code>\n\n<blockquote>⏳ ᴛɪᴍᴇᴏᴜᴛ ɪɴ 2ᴍɪɴ</blockquote>")
 
 # ---------- dikkat batana ----------
 told = {}  # same dikkat baar baar na bheje
@@ -283,22 +290,26 @@ async def on_post(m: Message):
 
 # ---------- menu (video jaisa) ----------
 def b(text, data, style=None):
-    return Btn(text=text.translate(CAPS), callback_data=data, style=style)
+    return Btn(text=text, callback_data=data, style=style)
 
 def kb(*rows):
     return Kb(inline_keyboard=list(rows))
 
 def settings():
-    return "⚙️ Settings Menu", kb([b("📋 ʟɪᴠᴇ ꜰᴡᴅ ᴛᴀsᴋs", "tasks")], [b("✖️ ᴄʟᴏsᴇ", "close")])
+    return head("⚙️ Settings Menu") + ui("Niche se option chuno"), kb([b("📋 ʟɪᴠᴇ ꜰᴡᴅ ᴛᴀsᴋs", "tasks")], [b("✖️ ᴄʟᴏsᴇ", "close")])
 
 def task_list():
     rows = [[b(t["name"][:60], f"v::{i}")] for i, t in tasks.items()]
-    return "📋 Your Tasks", kb(*rows, [b("➕ ᴄʀᴇᴀᴛᴇ ᴛᴀsᴋ ➕", "new")], [b("🔙 ʙᴀᴄᴋ", "home")])
+    return head("📋 Your Tasks") + ui("Task chuno ya naya banao"), kb(*rows, [b("➕ ᴄʀᴇᴀᴛᴇ ᴛᴀsᴋ ➕", "new")], [b("🔙 𝐁𝐀𝐂𝐊", "home")])
 
 def panel(i):
     t = tasks[i]
-    text = (f"📊 <b>Task Details:</b> {html.escape(t['name'][:150])}\n\n📥 <b>Source:</b> {t['source']}\n"
-            f"📤 <b>Target:</b> {', '.join(map(str, t['targets']))}\n"
+    src = t.get("src", "")
+    tgt = t.get("tgt") or [""] * len(t["targets"])
+    targets = ", ".join(f"{html.escape(n[:40])} (<code>{x}</code>)" for n, x in zip(tgt, t["targets"]))
+    text = (f"📊 <b>Task Details:</b> {html.escape(t['name'][:150])}\n\n"
+            f"📥 <b>Source:</b> {html.escape(src[:60])} (<code>{t['source']}</code>)\n"
+            f"📤 <b>Target:</b> {targets}\n"
             f"🚦 <b>Status:</b> {'✅ Active' if t['active'] else '⏸ Paused'}")
     s = lambda label, key: b(label, f"s:{key}:{i}")
     return text, kb(
@@ -310,7 +321,7 @@ def panel(i):
         [s("📁 Extensions", "ext"), s("👤 Rep Username", "repuser")],
         [b("🩺 Check Task", f"chk::{i}")],
         [b("⏸ ᴘᴀᴜsᴇ ᴛᴀsᴋ" if t["active"] else "▶️ ʀᴇsᴜᴍᴇ ᴛᴀsᴋ", f"a:active:{i}"), b("🗑 ᴅᴇʟᴇᴛᴇ ᴛᴀsᴋ", f"d::{i}")],
-        [b("ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", "tasks")])
+        [b("🔙 𝐁𝐀𝐂𝐊 𝐓𝐎 𝐌𝐄𝐍𝐔", "tasks")])
 
 def toggles(i):
     t = tasks[i]
@@ -319,20 +330,51 @@ def toggles(i):
     rows = [[b(n, f"a:{k}:{i}"), b("✅" if t[k] else "❌", f"a:{k}:{i}")] for n, k in items]
     q = f"a:quote:{i}"
     rows.append([b("❝ Quote", q), b(["❌", "✅", "✅ Expandable"][t["quote"]], q)])
-    return f"🔘 Toggles - {html.escape(t['name'][:150])}", kb(*rows, [b("🔙 ʙᴀᴄᴋ", f"v::{i}")])
+    return head("🔘 Toggles") + ui(html.escape(t["name"][:150])), kb(*rows, [b("🔙 𝐁𝐀𝐂𝐊", f"v::{i}")])
 
 def filters_menu(i):
     t = tasks[i]
     rows = [[b(x.title(), f"f:{x}:{i}"), b("✅" if x in t["types"] else "❌", f"f:{x}:{i}")] for x in TYPES]
-    return "🎛 Filters (✅ = forward hoga)", kb(*rows, [b("🔙 ʙᴀᴄᴋ", f"v::{i}")])
+    return head("🎛 Filters") + ui("✅ wali post forward hogi"), kb(*rows, [b("🔙 𝐁𝐀𝐂𝐊", f"v::{i}")])
 
-HTML_HELP = ("<b>🎨 HTML TAGS STYLING</b>\n\nCaption me ye tags use karo:\n<pre>" + html.escape(
-    "<b>Bold</b>\n<i>Italic</i>\n<u>Underline</u>\n<s>Strike</s>\n<code>Mono</code>\n"
-    "<blockquote>Quote</blockquote>\n<spoiler>Spoiler</spoiler>\n<a href='link'>Text</a>") + "</pre>")
+def code(*lines):
+    return "\n".join(f"• <code>{html.escape(x)}</code>" for x in lines)
+
+HTML_HELP = ("<blockquote><b><u>🎨 HTML TAGS STYLING</u></b></blockquote>\n\n"
+    "<b><i>You can use the following HTML tags to format your caption:</i></b>\n\n"
+    "<blockquote><b><u>🪧 SUPPORTED FORMATTING:</u></b></blockquote>\n"
+    + code("<b>Bold</b>", "<i>Italic</i>", "<u>Underline</u>", "<code>Monospace</code>", "<s>Strike</s>",
+           "<blockquote>Blockquote</blockquote>", "<spoiler>Spoiler</spoiler>", "<pre>Pre</pre>",
+           "<a href='Add link'>Text</a>", "<a href='Add link'>{caption}</a>")
+    + "\n\n<blockquote><b><u>📌 𝐄𝐗𝐀𝐌𝐏𝐋𝐄𝐒:</u></b></blockquote>\n<code>"
+    + html.escape("<b>{filename}</b>\n<i>Join: <a href='https://t.me/yourchannel'>Click Here</a></i>\n<code>{size}</code>")
+    + "</code>")
+
+def value_of(t, key):
+    v = t[key]
+    if key == "replace":
+        return " | ".join(":".join(x) for x in v)
+    return " | ".join(v) if isinstance(v, list) else str(v or "")
+
+def setting(i, key):
+    title, desc = ASK[key]
+    emoji, name = title.split(" ", 1)
+    name = name.title()
+    if key == "template":
+        body = (ui("You can set your custom caption here using below variables.") + "\n\n"
+                "<blockquote expandable><b>📚 ᴠᴀʀɪᴀʙʟᴇs:</b>\n<code>{caption}</code> - Original caption\n"
+                "<code>{filename}</code> - File name\n<code>{size}</code> - File size</blockquote>")
+        title = "📝 Caption Settings"
+    else:
+        body, title = ui(html.escape(desc)), f"{emoji} {name} Settings"
+    short = sc(name)
+    return head(title) + body, kb(
+        [b(f"✏️ ᴇᴅɪᴛ {short}", f"e:{key}:{i}")],
+        [b(f"📋 sʜᴏᴡ {short}", f"w:{key}:{i}"), b(f"🗑 ᴅᴇʟᴇᴛᴇ {short}", f"c:{key}:{i}")],
+        [b("🔙 𝐁𝐀𝐂𝐊", f"v::{i}")])
 
 async def show(msg, view, edit=True):
     text, markup = view
-    text = ui(text)
     if BANNER.exists():
         if edit and msg.photo:
             return await msg.edit_caption(caption=text, reply_markup=markup, parse_mode="HTML")
@@ -343,7 +385,7 @@ async def show(msg, view, edit=True):
 def ask(what, i):
     waiting.update(what=what, id=i, until=time.monotonic() + 120)
 
-CANCEL = kb([b("❌ ᴄᴀɴᴄᴇʟ", "tasks", "danger")])
+CANCEL = kb([b("❌ 𝐂𝐀𝐍𝐂𝐄𝐋", "tasks", "danger")])
 
 @router.message(Command("start", "cancel"), F.from_user.id == OWNER, F.chat.type == "private")
 async def start(m: Message):
@@ -371,26 +413,22 @@ async def click(c: CallbackQuery, bot: Bot):
         text = "\n".join("❌ " + x for x in found) or "✅ Sab theek hai, bot sabhi channels me admin hai."
         return await msg.answer(ui(html.escape(text)), parse_mode="HTML")
     if cmd == "html":
-        return await show(msg, (HTML_HELP, kb([b("🔙 ʙᴀᴄᴋ", f"v::{i}")])))
+        return await show(msg, (HTML_HELP, kb([b("🔙 𝐁𝐀𝐂𝐊", f"v::{i}")])))
     if cmd == "tg":
         return await show(msg, toggles(i))
     if cmd == "fl":
         return await show(msg, filters_menu(i))
     if cmd == "s":
-        title, desc = ASK[arg]
-        now = t[arg]
-        if arg == "replace":
-            now = " | ".join(":".join(x) for x in now)
-        elif isinstance(now, list):
-            now = " | ".join(now)
-        text = f"<b>{title}</b>\n\n{html.escape(desc)}\n\n<b>Abhi:</b> {html.escape(str(now or '-')[:300])}"
-        return await show(msg, (text, kb([b("ᴀᴅᴅ ᴅᴀᴛᴀ", f"e:{arg}:{i}")], [b("🗑 ᴄʟᴇᴀʀ", f"c:{arg}:{i}")],
-                                         [b("🔙 ʙᴀᴄᴋ", f"v::{i}")])))
+        return await show(msg, setting(i, arg))
+    if cmd == "w":
+        now = html.escape(value_of(t, arg)[:3000]) or "-"
+        return await msg.answer(head("📋 Abhi Set Hai") + f"<code>{now}</code>", parse_mode="HTML")
     if cmd == "e":
         ask(arg, i)
-        return await show(msg, (f"{html.escape(ASK[arg][1])}\n\n<blockquote>⏳ ᴛɪᴍᴇᴏᴜᴛ ɪɴ 2ᴍɪɴ</blockquote>", CANCEL))
+        text = head(ASK[arg][0]) + ui(html.escape(ASK[arg][1])) + "\n\n<blockquote>⏳ ᴛɪᴍᴇᴏᴜᴛ ɪɴ 2ᴍɪɴ</blockquote>"
+        return await show(msg, (text, CANCEL))
     if cmd == "d":
-        return await show(msg, ("Pakka delete karna hai?",
+        return await show(msg, (head("🗑 Delete Task") + ui("Pakka delete karna hai?"),
                                 kb([b("Haan", f"x::{i}", "danger"), b("Nahi", f"v::{i}")])))
     if cmd == "x":
         del tasks[i]
@@ -398,6 +436,8 @@ async def click(c: CallbackQuery, bot: Bot):
         return await show(msg, task_list())
     if cmd == "c":
         t[arg] = type(DEFAULT[arg])()
+        save()
+        return await show(msg, setting(i, arg))
     if cmd == "a":
         t[arg] = (t[arg] + 1) % 3 if arg == "quote" else not t[arg]
     if cmd == "f":
@@ -444,7 +484,8 @@ async def typed(m: Message, bot: Bot):
             i = str(time.time_ns())
             tasks[i] = {k: list(v) if isinstance(v, list) else v for k, v in DEFAULT.items()}
             tasks[i].update(name=f"{chats[0].title} ➜ {', '.join(x.title for x in chats[1:])}",
-                            source=chats[0].id, targets=ids, active=True)
+                            source=chats[0].id, targets=ids, active=True,
+                            src=chats[0].title, tgt=[x.title for x in chats[1:]])
         elif what == "template":
             tasks[i][what] = m.text  # tags jaise likhe waise
         elif what == "replace":
